@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube 中文配音 · Ego Lite</title>
+<style>
+:root{font:16px/1.65 "Microsoft YaHei UI",Roboto,sans-serif;color:#242922;background:#f5f5ef}*{box-sizing:border-box}main{max-width:680px;margin:clamp(32px,11vh,100px) auto;padding:0 24px}h1{font-size:clamp(28px,5vw,42px);line-height:1.2;letter-spacing:-.04em;margin:12px 0}h2{font-size:20px;margin:0 0 10px}section{padding:24px 0;border-top:1px solid #c9cec3}p{margin:8px 0 20px}ol{padding-left:22px}li{margin:.55em 0}button,.primary{font:inherit;cursor:pointer;border:1px solid #a8afa1;border-radius:7px;padding:8px 14px;background:transparent;color:inherit;text-decoration:none;display:inline-block}.primary{background:#284d38;color:#fff;border-color:#284d38}button:focus-visible,a:focus-visible{outline:3px solid #538960}code{overflow-wrap:anywhere;font-size:.9em}small{color:#596253}#feedback{min-height:1.5em}footer{display:flex;gap:18px;align-items:center;flex-wrap:wrap}footer button{font-size:14px}
+</style><main>
+<header><small>Ego Lite · 本机播放器</small><h1>YouTube 中文配音</h1>
+<p>在 Ego Lite 扩展菜单中打开「YouTube 本机中文配音」。预热一次，之后播放新视频会自动配音。</p></header>
+<section id="setup" hidden><h2>第一次使用，添加配音按钮</h2>
+<ol><li>点「复制目录并打开扩展页」。</li>
+<li>打开右上角的「开发者模式」，点「加载未打包的扩展程序」。</li>
+<li>在文件夹选择框里粘贴目录并确认。回到已打开的视频，刷新一次。</li></ol>
+<button id="install" class="primary">复制目录并打开扩展页</button>
+<p><small>扩展目录</small><br><code id="directory"></code></p></section>
+<section><h2 id="heading">正在检查本机连接…</h2>
+<p>支持有英文字幕、可读取原声的常速录播。配音按说话人的声线和节奏生成，并混入从原片分离的环境音。首次观看会先准备当前片段。</p>
+<a class="primary" href="https://www.youtube.com/watch?v=9Hwanevuhd8" target="_blank" rel="noopener">打开示例视频 ↗</a>
+<a href="https://www.youtube.com/" target="_blank" rel="noopener">去 YouTube 选片</a></section>
+<footer><button id="quit">退出本机配音</button><small>打开工具栏里的配音插件，可以给当前视频切回原声。关闭总开关会释放显存。</small></footer>
+<p id="feedback" role="status"></p></main>
+<script>
+const el=id=>document.getElementById(id);
+const post=action=>fetch('/'+action,{method:'POST',body:'{}'});
+let online=true;
+async function check(){
+  if(!online)return;
+  try{
+    const data=await(await fetch('/status')).json();
+    const installed=!!document.documentElement.dataset.localDubInstalled;
+    el('setup').hidden=installed;el('directory').textContent=data.directory;
+    el('heading').textContent=installed?'插件已安装，可以从扩展菜单开启配音':'在视频原页试听';
+  }catch{online=false;el('heading').textContent='本机配音已退出';el('feedback').textContent='下次使用时，在 Ego Lite 扩展菜单中开启配音。'}
+}
+el('install').onclick=async()=>{
+  let copied=true;
+  try{await navigator.clipboard.writeText(el('directory').textContent)}catch{copied=false}
+  const r=await post('extensions').catch(()=>null);
+  el('feedback').textContent=(copied?'目录已复制。':'请手动复制上方的扩展目录。')+(r?.ok?'':'请在 Ego Lite 地址栏输入 chrome://extensions/。');
+};
+el('quit').onclick=async()=>{await post('quit').catch(()=>{});online=false;el('heading').textContent='本机配音已退出';el('setup').hidden=true;el('quit').disabled=true};
+check();setInterval(check,3000);
+</script></html>

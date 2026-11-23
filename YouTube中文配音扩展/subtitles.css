@@ -1,0 +1,29 @@
+/* Only take over caption rendering for an opted-in, active dubbing session. */
+#movie_player:not(.ad-showing):not(.ad-interrupting):has(> .local-dub-subtitles) .ytp-caption-window-container {
+  visibility: hidden !important;
+}
+#movie_player > .local-dub-subtitles {
+  position: absolute;
+  z-index: 40;
+  inset-inline: 6%;
+  bottom: max(10%, 78px);
+  container-type: inline-size;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+}
+#movie_player.ytp-autohide:not(.paused-mode) > .local-dub-subtitles { bottom: 7%; }
+#movie_player:is(.ad-showing,.ad-interrupting) > .local-dub-subtitles { display: none; }
+#movie_player .local-dub-subtitles > span {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: .13em .42em;
+  border-radius: .14em;
+  background: rgb(12 12 12 / 83%);
+  color: white;
+  font: 500 clamp(15px, 3.2cqi, 44px)/1.42 "Microsoft YaHei UI", sans-serif;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+#movie_player .local-dub-subtitles > span:empty { display: none; }

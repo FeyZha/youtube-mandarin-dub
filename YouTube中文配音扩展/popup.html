@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube 中文配音</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="subtitle-preference.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="mast">
+      <div class="platform"><span class="play-mark" aria-hidden="true"></span>YouTube</div>
+      <div class="lamp"><i aria-hidden="true"></i><span id="power-label">读取中</span></div>
+    </header>
+    <div class="track">
+      <div class="jacket" aria-hidden="true"><i class="vinyl"></i><img src="icons/sleeve.webp" width="97" height="97" alt=""></div>
+      <div class="track-info"><h1 id="track-name">中文配音</h1>
+        <div class="route"><span>英语</span><span class="arrow" aria-label="转为">→</span><span>普通话</span></div>
+      </div>
+    </div>
+    <section id="preparation" aria-label="配音准备进度" hidden>
+      <ol class="prep-stages">
+        <li id="step-connect">连接本机</li>
+        <li id="step-load">加载模型</li>
+        <li>就绪</li>
+      </ol>
+      <p class="hint" id="prep-note"></p>
+    </section>
+    <section class="transport" aria-label="配音控制">
+      <label id="action-label" for="toggle">自动配音</label>
+      <p id="status" class="hint" role="status">正在读取本机状态…</p>
+      <button id="toggle" type="button" role="switch" aria-label="自动配音" aria-checked="false" aria-describedby="status" disabled>
+        <span class="cancel-label">取消准备</span>
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M12 2.8v8.4M7.2 5.7a8.2 8.2 0 1 0 9.6 0"/>
+        </svg>
+      </button>
+    </section>
+    <section id="video-panel" aria-labelledby="video-label" hidden>
+      <div class="video-heading">
+        <h2 id="video-label">当前视频</h2>
+        <button type="button" id="video-toggle" hidden></button>
+      </div>
+      <p id="video-status" class="hint" role="status"></p>
+      <blockquote id="cue" hidden></blockquote>
+    </section>
+    <fieldset id="subtitle-options" disabled>
+      <legend>配音时的字幕</legend>
+      <div class="subtitle-choices">
+        <label><input type="radio" name="subtitles" value="youtube" checked><span>跟随 YouTube</span></label>
+        <label><input type="radio" name="subtitles" value="chinese"><span>中文字幕</span></label>
+      </div>
+    </fieldset>
+    <p id="subtitle-error" class="hint" role="status" hidden></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,30 @@
+[
+  {
+    "id": "zh-low-01",
+    "path": "sources/fireredaudio-official/assets/examples/tts_zh_prompt.wav",
+    "sha256": "9caf2b48d54b65069f644ea19f9439496a992ccfa498646c97394b70a0aba5dd",
+    "reference_text": "同时，他强调微调要科学有序。",
+    "median_hz": 121.29428889978496
+  },
+  {
+    "id": "zh-low-02",
+    "path": "sources/fireredaudio-official/assets/examples/edit_semantic_zh_ref.wav",
+    "sha256": "df5e2cd157b8421557871b15e279004255619eba67b490345d1a5ab6b4c292cf",
+    "reference_text": "花草茶的口味一般比普通的茶叶要苦一些。",
+    "median_hz": 111.87168684176291
+  },
+  {
+    "id": "zh-mid-03",
+    "path": "sources/fireredaudio-official/assets/examples/edit_acoustic_zh_ref.wav",
+    "sha256": "aa052d7885ba7365da52e6e71291452294b5851d931938c69ed94bcff48c9dd7",
+    "reference_text": "因为外面有战争，家里又有战争带来的悲伤和匮乏。",
+    "median_hz": 171.53602840047625
+  },
+  {
+    "id": "zh-high-04",
+    "path": "sources/ming-tts-official/data/voice_presets/voice_audio/lingguang.wav",
+    "sha256": "c1e7e796f9e7798db98de29625cf1ae8acb5eaa271171f52223e47ea777b2802",
+    "reference_text": "诶，你今天有空吗？我们能不能聊聊这件事啊？",
+    "median_hz": 228.9731271349986
+  }
+]
