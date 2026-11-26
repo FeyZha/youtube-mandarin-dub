@@ -101,6 +101,8 @@ class Companion:
                 raise ValueError('请先在插件中开启中文配音。')
             master.enable()
             result = master.select('https://www.youtube.com/watch?v=' + video, float(data['position']))
+            if data.get('pageOpening') is True and self.owner and data.get('owner') == self.owner and master.session.start == 0:
+                master.session.opening_deadline = time.monotonic() + 150
             self.rows = 0
             return result
         session = master.session
@@ -122,6 +124,16 @@ class Companion:
             raise ValueError(master.error or '这次配音已结束。')
         if action == '/end':
             self.end_video()
+        elif action == '/page-audio':
+            stream = getattr(session.scene, 'page_pcm', None)
+            if (stream is None or data.get('video') != session.video or session.start >= 8
+                    or type(data.get('offset')) is not int or data['offset'] < 0):
+                raise ValueError('网页原声分段无效')
+            if data.get('end') is True:
+                return stream.finish(data['offset'])
+            if not isinstance(data.get('data'),str) or not 0 < len(data['data']) <= 262144:
+                raise ValueError('网页原声分段无效')
+            return stream.offer(data['offset'],base64.b64decode(data['data'],validate=True))
         elif action == '/opening':
             if data.get('video')!=session.video or session.start>=8 or not isinstance(data.get('data'),str) or len(data['data'])>1_398_104:
                 raise ValueError('原声开头无效')
@@ -129,7 +141,8 @@ class Companion:
             if not 32<=len(packet)<=1024*1024 or not packet.startswith(b'\x1a\x45\xdf\xa3'):
                 raise ValueError('原声开头格式无效')
             dest=session.base/'browser-opening.webm'
-            if session.scene and 2 not in session.scene.blocks and (not dest.exists() or len(packet)>dest.stat().st_size):
+            last_block = getattr(session.scene, 'last_page_block', 2)
+            if session.scene and last_block not in session.scene.blocks and (not dest.exists() or len(packet)>dest.stat().st_size):
                 tmp=dest.with_suffix('.part')
                 tmp.write_bytes(packet)
                 tmp.replace(dest)
@@ -162,7 +175,7 @@ class Companion:
                     self.last_use=time.monotonic()
             session = self.master.session
             if session:
-                if session.stop.is_set() or time.monotonic() - session.last_seen > 35:
+                if session.stop.is_set() or time.monotonic() > max(session.last_seen + 35, session.opening_deadline):
                     self.end_video()
                 else:
                     self.last_use = time.monotonic()
@@ -207,7 +220,8 @@ def run(open_page=True, plugin_host=False):
                 return self.send_error(403)
             try:
                 size = int(self.headers.get('Content-Length', 0))
-                limit=1_410_000 if self.path=='/opening' else 8_000_000 if self.path in ('/captions','/prefix') else 8192
+                limit={'/opening':1_410_000,'/captions':8_000_000,'/prefix':8_000_000,
+                       '/page-audio':263168}.get(self.path,8192)
                 if not 0 < size <= limit:
                     return self.send_error(413)
                 data = json.loads(self.rfile.read(size))

@@ -2,3 +2,5 @@
 *.cmd text eol=crlf
 *.png binary
 *.webp binary
+# Preserve the exact bytes of the installed extension, including its line endings.
+"YouTube中文配音扩展/**" -text

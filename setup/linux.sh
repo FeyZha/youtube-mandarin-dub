@@ -19,10 +19,9 @@ checkout() {
             echo "Check existing SDK at $dest. Expected $revision" >&2; return 1; }
     fi
 }
-checkout "$base/services/indextts25"     https://modelscope.cn/studios/IndexTeam/IndexTTS-2.5.git     0901e5851e38f79992a805005f9ff80efec17430
 checkout "$base/services/speech-sources/fireredtts3-official"     https://github.com/FireRedTeam/FireRedTTS3.git     7a1f3a7282ff184cc1c7f070556baaf5f08b5216
 
-for name in speech-tts28 speech-transformers5 speech-asr speech-preprocess; do
+for name in speech-tts28 speech-transformers5 speech-asr speech-preprocess speech-voxcpm2; do
     dest="$base/venvs/$name"
     lock="setup/requirements/$name.txt"
     if [[ ! -e "$dest" ]]; then
@@ -45,3 +44,4 @@ PY
     uv pip install --python "$dest/bin/python" --default-index "$mirror" -r "$lock"
 done
 echo "SDKs and environments ready. Fetch or verify the model files next."
+bash setup/lite-workers.sh

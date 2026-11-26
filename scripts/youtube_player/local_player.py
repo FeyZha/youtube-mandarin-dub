@@ -358,6 +358,7 @@ class Session:
         self.worker = self.cache = None
         self.error, self.title, self.message = '', '', '正在读取英文字幕…'
         self.last_seen = time.monotonic()
+        self.opening_deadline = self.caption_deadline = 0.
         self.departed = None
         self.last_cursor_write = 0.
         self.events = [dict(event='link_submitted',epoch=time.time())]
@@ -369,6 +370,9 @@ class Session:
         self.wait_for_opening = None
         self.estimated_starts = set()
         self.scene=None
+
+    def opening_buffer(self,units):
+        return list(candidates(units,self.position,12))
 
     def prepare_device(self):
         # Only enumerate devices here. Opening an output stream requires a play request.
@@ -510,14 +514,16 @@ class Session:
         with self.lock:
             if not math.isfinite(position) or position < 0:
                 raise ValueError('播放位置无效')
+            picture = position
             if type(next_unit) is int and 0<=next_unit<len(self.units):
                 if self.speaker:
                     self.speaker.note_picture(next_unit,position)
                 # A late sentence stays in demand even if its original time has passed.
                 position=min(position,self.units[next_unit]['start_s'])
-            if abs(position-self.position)>.35 or time.monotonic()-self.last_cursor_write>8:
+            if abs(position-self.position)>.35 or abs(picture-getattr(self,'last_picture',picture))>.5 or time.monotonic()-self.last_cursor_write>8:
                 self.position = position
-                put(self.base/'cursor.json',{'position':position})
+                self.last_picture = picture
+                put(self.base/'cursor.json',dict(position=position,picture=picture,next=next_unit))
                 self.last_cursor_write=time.monotonic()
             self.last_seen = time.monotonic()
             self.departed = None
@@ -537,7 +543,7 @@ class Session:
             meta=None
             segmented_at=-1
             while not (self.base/'captions.json').exists():
-                if (self.base/'caption-error.json').exists() or time.monotonic()>deadline:
+                if (self.base/'caption-error.json').exists() or time.monotonic()>max(deadline,self.opening_deadline,self.caption_deadline):
                     raise ValueError('这次未取得英文字幕，请重新点「观看」。')
                 meta_path=self.base/'caption-stream-meta.json'
                 new_meta=meta is None and meta_path.exists()
@@ -645,7 +651,7 @@ class Session:
                 self.estimated_starts={i for i,u in enumerate(units) if not self.scene and i and u['start_s'] not in source_starts
                                        and units[i-1]['end_s']==u['start_s']}
                 if self.warm_root and not self.speaker and not (self.warm_root/'ready.json').exists():
-                    near=list(candidates(units,self.position,12))
+                    near=self.opening_buffer(units)
                     if near and near[0] in ready:
                         missing=next((i for i in near if i not in ready and i not in self.streams),None)
                         if missing is not None:
@@ -717,3 +723,183 @@ class Session:
                         streams=live,opening=live.get(first),
                         output=self.speaker.progress() if self.speaker else None,
                         count=len(self.units),complete=self.complete,video=self.video,start=self.start,selected=bool(self.warm_root))
+
+
+def serve(session,port,open_browser,on_listen=None):
+    controls_origin=getattr(session,'controls_origin',None)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+
+        def reply(self,status,body,kind='application/json; charset=utf-8'):
+            self.send_response(status)
+            self.send_header('Content-Type',kind)
+            self.send_header('Cache-Control','no-store')
+            if controls_origin and self.headers.get('Origin')==controls_origin:
+                self.send_header('Access-Control-Allow-Origin',controls_origin)
+            self.send_header('Content-Length',str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (ConnectionResetError,BrokenPipeError,ConnectionAbortedError):
+                pass
+
+        def do_GET(self):
+            if self.headers.get('Host') != host:
+                return self.send_error(403)
+            path = urlsplit(self.path).path
+            if path=='/':
+                with session.lock:
+                    session.events.append(dict(event='page_opened',epoch=time.time()))
+                body=(HERE/'watch.html').read_bytes()
+                if session.warm_root:
+                    src=(f'https://www.youtube.com/embed/{session.video}?enablejsapi=1&amp;autoplay=1&amp;mute=1'
+                         f'&amp;controls=0&amp;disablekb=1&amp;playsinline=1&amp;origin=http://{host}&amp;start={int(session.start)}')
+                    frame=f'<iframe id="movie" title="YouTube 视频" allow="autoplay; fullscreen" src="{src}"></iframe>'
+                    body=body.replace(b'<div id="stage"><div id="movie"></div>',b'<div id="stage" class="preparing">'+frame.encode())
+                return self.reply(200,body,'text/html; charset=utf-8')
+            if path=='/state':
+                return self.reply(200,json.dumps(session.state()).encode())
+            if path=='/progress':
+                speaker=session.speaker
+                return self.reply(200,json.dumps(speaker.progress() if speaker else None).encode())
+            if path=='/units':
+                with session.lock:
+                    times=[(u['start_s'],u['end_s']) for u in session.units]
+                return self.reply(200,json.dumps(times).encode())
+            self.send_error(404)
+
+        def do_POST(self):
+            origin=self.headers.get('Origin')
+            if self.headers.get('Host')!=host or not origin or origin not in ('http://'+host,controls_origin):
+                return self.send_error(403)
+            try:
+                length=int(self.headers.get('Content-Length',0))
+                if not 0<length<=4096:
+                    return self.send_error(400)
+                payload=json.loads(self.rfile.read(length))
+                if self.path=='/cursor':
+                    session.cursor(float(payload['position']),payload.get('next'))
+                    with session.lock:
+                        if session.opening_deadline:
+                            session.caption_deadline = session.last_seen + 85
+                            session.opening_deadline = 0.
+                    if type(payload.get('knownCount')) is int:
+                        with session.lock:
+                            state=session.state()
+                            if session.scene:
+                                position=float(payload['position'])
+                                ready=session.scene.update(position,payload.get('audible') is True,
+                                                           min(1.,max(0.,float(payload.get('volume',0)))),
+                                                           buffering=payload.get('buffering') is True)
+                                state['sceneReady']=ready
+                                if session.scene.error:state['error']=session.scene.error
+                                if ready and not payload.get('preparingOnly') and session.speaker is None and not session.stop.is_set():
+                                    session.speaker=session.open_speaker()
+                                    session.speaker.scene=session.scene
+                            if payload['knownCount']!=state['count'] or payload.get('knownComplete')!=state['complete']:
+                                state['times']=[(u['start_s'],u['end_s']) for u in session.units]
+                        return self.reply(200,json.dumps(state).encode())
+                elif self.path=='/speaker':
+                    seq=float(payload['seq'])
+                    idx=payload.get('index')
+                    with session.lock:
+                        if session.stop.is_set():
+                            return self.reply(409,b'{}')
+                        if idx is not None and type(idx) is not int:return self.send_error(400)
+                        live=None
+                        if idx is not None and payload.get('live') is True:
+                            live=session.streams.get(idx)
+                            if live is None and session.speaker:
+                                playing=session.speaker.live
+                                if playing and playing.index==idx:live=playing
+                        if idx is not None and not live and idx not in session.ready:
+                            return self.send_error(400)
+                        if session.speaker is None and idx is not None:
+                            try:
+                                session.speaker=session.open_speaker()
+                                session.speaker.scene=session.scene
+                            except Exception as exc:
+                                session.error='无法打开 Windows 扬声器，请检查默认输出设备。'
+                                raise ValueError(session.error) from exc
+                        speaker=session.speaker
+                        if idx is not None:
+                            picture=float(payload.get('picture',session.units[idx]['start_s']))
+                            if not math.isfinite(picture):return self.send_error(400)
+                        if live:
+                            from opening_audio import PacedAudio
+                            speed=1.
+                            offset=None if payload.get('resume') is True else max(0.,float(payload.get('offset',0)))
+                            current=speaker.live
+                            if offset is None and isinstance(current,PacedAudio) and current.index==idx:
+                                wav=current
+                                wav.budget=speaker.offset/speaker.rate+wav.unit['end_s']-picture
+                            else:
+                                source=live.source if isinstance(live,PacedAudio) else live
+                                wav=PacedAudio(source,picture,offset or 0.)
+                        elif idx is not None:
+                            length=session.ready[idx]['frames']/24000
+                            offset=min(length,max(0.,float(payload.get('offset',0))))
+                            wav,speed,length=session.finished_clip(idx,picture,offset)
+                    if speaker:
+                        decoded=speaker.command(seq,idx,wav if idx is not None else None,
+                                        offset if idx is not None else 0.,
+                                        speed if idx is not None else 1., min(1.,max(0.,float(payload.get('volume',1)))))
+                        return self.reply(200,json.dumps(dict(duration=decoded,live=live is not None,
+                            speed=speed if idx is not None else 1.,
+                            sourceDuration=length if idx is not None and live is None else None)).encode())
+                elif self.path=='/volume':
+                    if session.speaker:
+                        session.speaker.volume=min(1.,max(0.,float(payload['volume'])))
+                elif self.path=='/leave':
+                    with session.lock:
+                        session.departed=time.monotonic()
+                        if session.speaker:
+                            session.speaker.command(float(payload['seq']),None,None,0,1,0)
+                elif self.path=='/event':
+                    with session.lock:
+                        entry=dict(event=str(payload['event'])[:40],position=payload.get('position'),
+                                   index=payload.get('index'),epoch=time.time())
+                        if entry['event']=='cue_end' and session.speaker:
+                            progress=session.speaker.progress()
+                            if progress and progress['index']==entry['index']:
+                                entry['underrun_frames']=progress.get('underrun_frames')
+                        session.events.append(entry)
+                elif self.path=='/end':
+                    session.stop.set()
+                else:
+                    return self.send_error(404)
+                self.reply(200,b'{}')
+            except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+                self.send_error(400)
+
+    server=ThreadingHTTPServer(('127.0.0.1',port),Handler)
+    server.timeout=.4
+    host=f'127.0.0.1:{server.server_port}'
+    print('本机播放页  http://'+host,flush=True)
+    print('模型由中文配音总开关控制。' if session.warm_root else '关闭观看页后会自动释放模型，也可点「结束」。',flush=True)
+    session.cursor(session.start)
+    worker=threading.Thread(target=session.run)
+    worker.start()
+    stream_thread=None
+    if session.engine=='native' and session.warm_root and not session.scene:
+        stream_thread=threading.Thread(target=session.follow_audio)
+        stream_thread.start()
+    try:
+        if on_listen:
+            on_listen('http://'+host)
+        if open_browser:
+            webbrowser.open('http://'+host)
+        while not session.stop.is_set() and time.monotonic()<max(session.last_seen+95,session.opening_deadline):
+            server.handle_request()
+            if session.departed is not None and time.monotonic()-session.departed>5:
+                break
+    finally:
+        session.stop.set()
+        (session.base/'stop').touch()
+        server.server_close()
+        if stream_thread:stream_thread.join()
+        session.close_audio()
+        worker.join()
+        if session.scene:session.scene.thread.join()
+        put(session.base/'viewing.json',dict(video=session.video,events=session.events,error=session.error))

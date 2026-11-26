@@ -13,6 +13,7 @@ from dub_queue import put
 
 
 class MasterSwitch:
+    model_owner_pipe = False
     def __init__(self, session_factory=app.Session, *, page_captions=False):
         self.make_session=session_factory
         self.page_captions=page_captions
@@ -39,7 +40,10 @@ class MasterSwitch:
         self.phase='warming'
         try:
             with (self.root/'model.log').open('wb') as log:
-                self.models=subprocess.Popen(app.worker_command(self.engine,self.root),stdout=log,stderr=subprocess.STDOUT,
+                command=app.worker_command(self.engine,self.root)
+                if self.model_owner_pipe:
+                    command=[*command,'--owner-pipe']
+                self.models=subprocess.Popen(command,stdin=subprocess.PIPE if self.model_owner_pipe else None,stdout=log,stderr=subprocess.STDOUT,
                                              creationflags=subprocess.CREATE_NO_WINDOW)
             if self.page_captions:
                 from scene import Separator
@@ -70,6 +74,8 @@ class MasterSwitch:
             self.phase='off'
             return
         (self.root/'stop').touch()
+        if self.model_owner_pipe and self.models and self.models.stdin and not self.models.stdin.closed:
+            self.models.stdin.close()
         if self.separator:self.separator.close()
         if self.reader and not self.reader.stdin.closed:
             try:self.reader.stdin.close()

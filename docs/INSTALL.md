@@ -1,90 +1,57 @@
-# 安装 v0.3.17
+# 安装 0.3.17.15 轻量版
 
-这份源码面向能配置 WSL 的使用者。Windows 运行 Ego Lite 和播放器，名为 `Ubuntu-AI` 的 WSL2 发行版负责模型推理。先检查硬件，再下载约 25.32 GiB 的模型。可将仓库克隆到 Windows 本地磁盘，例如 `D:\youtube-mandarin-dub`。下文的 WSL 命令应在对应的 `/mnt/d/youtube-mandarin-dub` 目录执行，Windows 命令在同一仓库的 PowerShell 中执行。
+需要 Windows、Ego Lite、可用的音频输出，以及 WSL2 Ubuntu 24.04。WSL 发行版须名为 `Ubuntu-AI`，能通过 Windows 的 NVIDIA 驱动使用 CUDA。把 ZIP 完整解压到固定目录，例如 `D:\youtube-mandarin-dub-lite`。以下 PowerShell 和 Ubuntu 命令都在这个目录执行，WSL 中对应 `/mnt/d/youtube-mandarin-dub-lite`。
 
-## 1. 准备 Windows
+## 1. 准备 Windows 播放端
 
-安装 Ego Lite、64 位 Python 3.12、Git、Node.js 和 FFmpeg，将 `node` 与 `ffmpeg` 加入 PATH。在仓库根目录执行：
+安装 64 位 Python 3.12、Node.js、FFmpeg 和 Ego Lite，将 Node 和 FFmpeg 加入 PATH。在 PowerShell 中执行：
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r setup/requirements/windows.txt
 ffmpeg -version
-node --version
 wsl --list --verbose
 wsl -d Ubuntu-AI -- /usr/lib/wsl/lib/nvidia-smi
 ```
 
-WSL 应能使用 Windows 提供的 NVIDIA 驱动。正式流程需要启动前空闲显存达到 25 GiB。系统盘和模型盘还需为 Python 环境、推理缓存和每个视频的本地音频留出空间。
+## 2. 准备 WSL 推理环境
 
-## 2. 准备 Ubuntu-AI
-
-使用 WSL2 Ubuntu 24.04，在该发行版中提供 Python 3.11、uv、Git、FFmpeg、libsndfile、C/C++ 编译工具和可写的临时目录。当前推理入口在 `/srv/ai` 下查找依赖。全新环境可以在 Ubuntu 内运行：
+确保 `Ubuntu-AI` 内有 Python 3.11、uv、Git、FFmpeg、libsndfile 和编译工具，当前用户可以写入 `/srv/ai`。全新的环境可按下列步骤准备。已有共享目录时保留原有权限。安装或更新前先关闭轻量版的配音开关。
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y git ffmpeg libsndfile1 build-essential
-sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/ai
+# 只在 /srv/ai 尚未建立时执行
+if [ ! -d /srv/ai ]; then sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/ai; fi
 python3.11 --version
 uv --version
 bash setup/linux.sh
 ```
 
-已有共享运行环境时，沿用目录所有权和已有驱动。安装脚本固定 IndexTTS 和 FireRedTTS3 的 SDK 提交，按用途建立四个独立的 Python 环境；既有包的版本冲突会显示在终端。环境文件记录开发机实际使用的版本。Python 软件包默认使用清华镜像，可显式指定 `PIP_INDEX_URL`。系统缺少 Python 3.11 或 uv 时，需先通过自己的系统包源安装。
+脚本会安装固定版本的 Python 环境和 FireRedTTS3 的说话人识别代码。CPU 翻译使用 `speech-transformers5`，显卡配音使用 `speech-voxcpm2`，英文对词和原声分离另用 `speech-asr` 和 `speech-preprocess`。`speech-tts28` 用于准备参考音色及数字处理。环境齐全时，可单独运行 `bash setup/lite-workers.sh` 更新轻量版工作脚本。推理入口位于 `/srv/ai/services/speech-project-8gb-vox`。
 
-| 目录 | 用途 |
-| --- | --- |
-| `/srv/ai/venvs/speech-transformers5` | Qwen 翻译、检查口语译文及重音词对应 |
-| `/srv/ai/venvs/speech-tts28` | IndexTTS 中文语音合成 |
-| `/srv/ai/venvs/speech-asr` | faster-whisper 英文对词 |
-| `/srv/ai/venvs/speech-preprocess` | 分离环境音、人声和说话人特征 |
+## 3. 单独取得模型和参考声音
 
-SDK 来源为 [IndexTeam 魔搭创空间](https://modelscope.cn/studios/IndexTeam/IndexTTS-2.5) 和 [FireRedTTS3](https://github.com/FireRedTeam/FireRedTTS3)。仅用已有 SDK 文件树复现时，请核对安装脚本中的提交号。
-
-## 3. 按需获取模型
+在 Ubuntu 内执行。先看清单，已有同版本模型可以直接执行 `verify`。首次安装执行 `fetch`，它从魔搭的固定版本下载到 `/srv/ai/models`，并核对字节数和 SHA256。
 
 ```bash
 python3 setup/models.py list
 python3 setup/models.py fetch
 python3 setup/models.py verify
-```
-
-`fetch` 从魔搭读取清单中的固定版本，写入 `/srv/ai/models`。每个文件核对字节数和 SHA256，通过后才放到模型路径。再次运行会跳过校验通过的文件。如果原路径有内容不同的文件，脚本会报告路径，留给使用者处理。
-
-WSL 网络受限时，也可以从 Windows 调用同一下载脚本，直接写入 WSL 模型目录。先确认发行版已启动，并且当前用户可写入该目录：
-
-```powershell
-py -3.12 setup/models.py fetch --root '\\wsl.localhost\Ubuntu-AI\srv\ai\models'
-```
-
-若所在文件系统不提供硬链接，请使用 Ubuntu 内的 `fetch`，或按 [models.json](../setup/models.json) 提供的镜像、相对路径和 SHA256 手动放置文件。手工安装 Demucs 时，另在 `demucs-htdemucs/htdemucs.yaml` 写入 `models: ['955717e8']`。
-
-## 4. 准备参考声音
-
-在 Ubuntu 中执行下列命令。它从上游仓库取得 8 段公开示例音频，在 CPU 上生成声线特征。下载、准备和使用样音前请核对各项目的使用条款。
-
-```bash
 CUDA_VISIBLE_DEVICES=-1 /srv/ai/venvs/speech-tts28/bin/python setup/voices.py
 ```
 
-来源为 [FireRedAudio](https://github.com/FireRedTeam/FireRedAudio)、[Ming TTS](https://github.com/inclusionAI/Ming-3.0-tts) 和 [MiMo-Audio](https://github.com/XiaomiMiMo/MiMo-Audio)。已有这些固定版本的源码和示例时，可传 `--source-root DIR`；脚本按 [voice-sources.json](../setup/voice-sources.json) 和 `sources/mimo-audio-official/examples/` 查找并核验文件。
+Windows 网络更适合访问镜像时，可在 PowerShell 执行 `py -3.12 setup/models.py fetch --root '\\wsl.localhost\Ubuntu-AI\srv\ai\models'`，其余步骤仍在 Ubuntu 中完成。若路径不支持所需的硬链接，请在 Ubuntu 中执行下载。
 
-公开包不附带工作区中的试听录音。优先使用原片人声的流程与正式版一致。原片缺少清晰人声时，公开包默认用可从上游取得的普通话参考音之一补位。已有原版生成参考音的使用者，可把它放在 `voice-templates/scene-zh/classic.wav` 以复现原版的第一候选声线。程序会核验其 SHA256 为 `b02d311831b6b272f907fc0ef7f7c469e88db7f5fa942606c825c5620564603e`。
+翻译和配音分别取自 [腾讯混元 Hy-MT2-1.8B](https://modelscope.cn/models/Tencent-Hunyuan/Hy-MT2-1.8B) 和 [OpenBMB VoxCPM2](https://modelscope.cn/models/OpenBMB/VoxCPM2)。英文对词、原声分离和说话人比对所用的辅助文件也列在[模型清单](../setup/models.json)。
 
-## 5. 加载扩展并使用
+准备声音的脚本从上游获取公开样音并在本机生成特征，供原片人声不足时使用。已有对应的公开示例时，可向 `setup/voices.py` 传入 `--source-root DIR` 复用。两种版本分开解压时，需要在各自目录准备这些参考文件。[公开音色来源](../setup/voice-sources.json)
 
-1. 在 Windows 双击 **启动Ego视频中文配音.cmd**。它为当前 Windows 用户登记本机消息宿主，并打开本地设置页。
-2. 在 Ego Lite 的扩展管理页打开开发者模式，选择“加载未打包的扩展程序”，选仓库里的 **YouTube中文配音扩展** 文件夹。
-3. 在扩展弹窗打开中文配音总开关。等到本机模型就绪后，打开带英文字幕的 YouTube 录播视频，根据弹窗状态开始配音。
-4. 关闭总开关或退出浏览器后释放模型。若刚切换版本，请先在扩展管理页重新加载，再刷新视频页。
+## 4. 登记并加载插件
 
-页面能播放原视频却没有中文时，先用 `verify` 检查模型，再查看最新的 `runs/youtube-player/switches/<本次启动>/`。其中的 `worker-error.json`、`model.log`、`translator.log` 和 `scene.log` 可帮助定位模型加载问题。网页字幕、网络取流和音频设备也会影响配音是否能播放。
+1. 在 Windows 双击根目录的 **打开 VoxCPM2 轻量版.cmd**，为当前用户登记轻量版的消息宿主。
+2. 打开 Ego Lite 的 `chrome://extensions/`，开启「开发者模式」，点击「加载未打包的扩展程序」，选择解压目录里的 **YouTube中文配音扩展**。
+3. 在配音弹窗打开「自动配音」，服务就绪后播放带英文字幕的视频。原先已打开的视频页刷新一次。
+4. 关闭总开关或退出浏览器会释放模型。移动安装目录后请重新登记并加载扩展。
 
-## 开发验证
-
-```bash
-/srv/ai/venvs/speech-tts28/bin/python -m unittest discover -s scripts/youtube_player -p 'test_*.py'
-node --test scripts/youtube_player/test_source_opening.mjs
-```
-
-发布检查覆盖了现有 WSL 运行环境的 Python 回归测试、浏览器原声读取的脚本测试、镜像文件清单、已安装权重的完整校验和参考音色准备。新电脑从零装好后的整段网页播放仍需要在目标机器上验证。
+开启配音时如果提示与深造播放器冲突，请先正常退出 SZPlayer。出现模型错误时，先运行模型校验，再查看安装目录下最新的 `runs/dubbing-8gb-vox-player/switches/<本次启动>/` 中的 `worker-error.json`、`model.log`、`translator.log` 和 `scene.log`。

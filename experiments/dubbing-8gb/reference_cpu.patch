@@ -1,0 +1,39 @@
+--- infer_v2_5.py
++++ infer_v2_5.py
+@@ -138,11 +138,9 @@
+         self.gpt = UnifiedVoice(**self.cfg.gpt, use_accel=self.use_accel, spk_cond_mode="campplus")
+         self.gpt_path = os.path.join(self.model_dir, self.cfg.gpt_checkpoint)
+         load_checkpoint(self.gpt, self.gpt_path)
+-        self.gpt = self.gpt.to(self.device)
+         if self.use_bf16:
+-            self.gpt.eval().bfloat16()
+-        else:
+-            self.gpt.eval()
++            self.gpt.bfloat16()
++        self.gpt = self.gpt.to(self.device).eval()
+         print(">> GPT weights restored from:", self.gpt_path)
+ 
+         if use_deepspeed:
+@@ -172,7 +170,6 @@
+             w2v_bert_dir = aux_paths["w2v_bert"]
+         self.extract_features = SeamlessM4TFeatureExtractor.from_pretrained(w2v_bert_dir, local_files_only=True)
+         self.semantic_model = Wav2Vec2BertModel.from_pretrained(w2v_bert_dir, local_files_only=True)
+-        self.semantic_model = self.semantic_model.to(self.device)
+         self.semantic_model.eval()
+         stat_mean_var = torch.load(os.path.join(self.model_dir, self.cfg.w2v_stat))
+         self.semantic_mean = stat_mean_var["mean"].to(self.device)
+@@ -281,11 +278,11 @@
+     @torch.no_grad()
+     def get_emb(self, input_features, attention_mask):
+         vq_emb = self.semantic_model(
+-            input_features=input_features,
+-            attention_mask=attention_mask,
++            input_features=input_features.cpu(),
++            attention_mask=attention_mask.cpu(),
+             output_hidden_states=True,
+         )
+-        feat = vq_emb.hidden_states[17]  # (B, T, C)
++        feat = vq_emb.hidden_states[17].to(self.device)  # (B, T, C)
+         feat = (feat - self.semantic_mean) / self.semantic_std
+         return feat
+ 

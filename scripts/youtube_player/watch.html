@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本机中文配音</title>
+<style>
+:root{color-scheme:dark;font-family:"Source Sans 3","Microsoft YaHei UI",sans-serif;background:#181a19;color:#f3f1e9}
+*{box-sizing:border-box}body{margin:0}main{max-width:1000px;margin:3vh auto;padding:0 clamp(14px,3vw,42px)}
+header,.bar,.foot{display:flex;align-items:center;gap:14px}header{border-bottom:1px solid #51554f;margin-bottom:16px;justify-content:space-between}
+h1{font:500 clamp(18px,2.3vw,25px)/1.4 "Source Sans 3","Microsoft YaHei UI",sans-serif;margin:.55em 0}
+a{color:#c2c9ba;font-size:13px}#stage{aspect-ratio:16/9;background:#0c0d0c}iframe{height:100%;width:100%;border:0}
+.bar{padding:14px 0;border-bottom:1px solid #454941}button{min-height:38px;background:#d8e4b8;color:#18200d;border:0;border-radius:4px;padding:4px 16px;font:inherit;cursor:pointer;white-space:nowrap}
+button:disabled{opacity:.52}input{min-width:15px;accent-color:#c5d4aa}#seek{flex:1}#clock{font:13px Consolas,monospace;white-space:nowrap}
+#line{min-height:1.7em;font-size:clamp(17px,2vw,23px);line-height:1.55;margin:17px 0 8px}
+#stage.preparing{position:relative}
+#stage.preparing::after{content:"";position:absolute;inset:0;background:#0c0d0c}
+.foot{justify-content:space-between;color:#bdc2b7;font-size:14px}#end{color:#d2d8c9;background:#31352f;font-size:13px}
+@media(max-width:550px){.bar{gap:6px}#volume{max-width:55px}button{padding:4px 8px}}
+</style><main>
+<header><h1 id="title">本机中文配音</h1><a id="original" target="_blank" rel="noopener">在 YouTube 打开</a></header>
+<div id="stage"><div id="movie"></div></div>
+<div class="bar"><button id="toggle" disabled>播放中文</button><input id="seek" type="range" aria-label="播放进度" min="0" max="1" step=".1" value="0"><span id="clock">0:00</span><input id="volume" type="range" aria-label="中文音量" min="0" max="1" value="1" step=".05"></div>
+<div id="line"></div><div class="foot"><span id="status" role="status">正在打开视频…</span><button id="end">结束</button></div>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const standby=typeof location!=='undefined'&&location.pathname==='/standby';
+let apiBase='', assigned=!standby;
+const post=(route,data)=>fetch(apiBase+'/'+route,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(data)});
+const report=(event,index=null)=>post('event',{event,index,position:pos()}).catch(()=>{});
+let player, info, ready=false, wanted=false, ended=false, failure='';
+let movieFrame=null, apiLoaded=false, blankPlayer=false, handoffTimer=null;
+let times=[], targets={}, clips=new Map(), active=null, lastDone=-1, current=null, previous=0, seekingTo=null, scrubbing=false, timer;
+let switchingUntil=0, loading=false, pausedByUser=false, generation=0;
+let lastMovieCommand='', lastMovieAt=0, previousTickAt=null, lastOpeningPoll=-Infinity;
+let phase='new',origin=0,nextCue=null,seekOffset=null;
+const pos=()=>Number(player?.getCurrentTime?.()||0);
+const duration=()=>Number(player?.getDuration?.()||0);
+const message=text=>{if(el('status').textContent!==text)el('status').textContent=text};
+const timeLabel=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+
+function setMovie(playing){
+  if(!ready)return;
+  const state=player.getPlayerState();
+  if(playing?!(state===-1||state===2||state===5):!(state===1||state===3))return;
+  const key=playing?'play':'pause', stamp=performance.now();
+  if(lastMovieCommand===key&&stamp-lastMovieAt<220)return;
+  lastMovieCommand=key;lastMovieAt=stamp;
+  if(playing){switchingUntil=stamp+650;player.playVideo()}
+  else{switchingUntil=stamp+550;player.pauseVideo()}
+}
+function resetAudio(){
+  if(active){active.audio.pause();active=null}
+  el('line').textContent='';lastDone=-1;nextCue=null;
+}
+function doSeek(target){
+  if(!ready||ended)return;
+  target=Math.min(Math.max(0,target),Math.max(0,duration()-.1));
+  resetAudio();generation++;current=null;previous=target;origin=target;seekOffset=target;
+  seekingTo={target,until:performance.now()+3500};
+  player.seekTo(target,true);post('cursor',{position:target}).catch(()=>{});report('seek');
+}
+function setWanted(value){
+  wanted=value;pausedByUser=!value;
+  el('toggle').textContent=value?'暂停':'播放中文';
+  if(!value){setMovie(false);active?.audio.pause();message('已暂停');report('pause')}
+  else{if(ready&&player.getPlayerState()===0&&lastDone===times.length-1)doSeek(0);if(ready)report('play');tick()}
+}
+el('toggle').onclick=()=>setWanted(!wanted);
+el('volume').oninput=()=>{const volume=Number(el('volume').value);if(active)active.audio.volume=volume;post('volume',{volume}).catch(()=>{})};
+el('seek').oninput=()=>{scrubbing=true;el('clock').textContent=timeLabel(Number(el('seek').value))+' / '+timeLabel(duration())};
+el('seek').onchange=()=>{scrubbing=false;doSeek(Number(el('seek').value))};
+el('end').onclick=()=>{ended=true;resetAudio();setMovie(false);post('end',{}).catch(()=>{});clearInterval(timer);el('toggle').disabled=true;message('观看已结束，可以关闭页面。')};
+function nextAt(t){
+  let a=0,b=times.length;
+  while(a<b){const m=(a+b)>>1;if(times[m][1]<=t)a=m+1;else b=m}
+  return a;
+}
+function prepare(i){
+  if(targets[i]===undefined)return;
+  const existing=clips.get(i);
+  if(existing&&(active?.i===i||!existing.live||targets[i].live))return;
+  // The native speaker owns the sound. This clock belongs to the same play/pause
+  // transaction, so a muted browser tab can still control the Windows output.
+  let offset=0,started=null,pending=false,version=0,sequence=0,resume=false,drained=false;
+  let checking=false,lastCheck=0;
+  const audio={
+    live:targets[i].live===true,text:targets[i].text,sourceDuration:targets[i].duration,duration:targets[i].duration??Infinity,playbackRate:1,volume:1,readyState:4,
+    get paused(){return started===null&&!pending},
+    get currentTime(){
+      if(this.live)return info.output?.seq===sequence?info.output.position:offset;
+      return Math.min(this.duration,offset+(started===null?0:(performance.now()-started)/1000*this.playbackRate))},
+    set currentTime(t){offset=t;started=null;resume=false;sequence=0;drained=false},
+    get ended(){
+      if(info.streams===undefined&&!this.live)return this.currentTime>=this.duration;
+      return drained||(info.output?.seq===sequence&&info.output.ended);
+    },
+    checkEnd(){
+      const status=info.output;
+      if(checking||this.paused||status?.seq!==sequence||status.remaining==null||status.remaining>.58)return;
+      if(performance.now()-lastCheck<32)return;
+      lastCheck=performance.now();checking=true;
+      const seq=sequence;
+      fetch(apiBase+'/progress').then(r=>r.json()).then(p=>{
+        if(seq===sequence&&p?.seq===seq&&p.ended){drained=true;tick()}
+      }).catch(()=>{}).finally(()=>{checking=false});
+    },
+    async play(){
+      if(!this.paused)return;
+      const v=++version;pending=true;
+      try{
+        sequence=performance.timeOrigin+performance.now();
+        drained=false;
+        const response=await post('speaker',{seq:sequence,index:i,live:this.live,resume,offset,picture:pos(),volume:this.volume});
+        if(!response.ok)throw Error('Windows 扬声器无法播放这句中文。');
+        const result=await response.json();
+        if(v===version){
+          if(typeof result.duration==='number')this.duration=result.duration;
+          this.live=result.live??this.live;
+          this.playbackRate=result.speed??this.playbackRate;
+          if(result.sourceDuration!=null)this.sourceDuration=result.sourceDuration;
+          started=performance.now();
+        }
+      }catch(e){if(v===version){failure='Windows 中文音频输出失败，请检查扬声器。';message(failure)}throw e}
+      finally{if(v===version)pending=false}
+    },
+    pause(){
+      if(this.paused)return;
+      offset=this.currentTime;resume=this.live;started=null;pending=false;version++;sequence=0;drained=false;
+      post('speaker',{seq:performance.timeOrigin+performance.now(),index:null}).catch(()=>{});
+    }
+  };
+  clips.set(i,audio);
+}
+function begin(i,audio,state){
+  const slot=times[i][1]-times[i][0];
+  const speed=audio.live?1:Math.max(1,Math.min(1.10,audio.sourceDuration/slot));
+  active={i,audio};audio.playbackRate=speed;audio.volume=Number(el('volume').value);
+  audio.currentTime=seekOffset===null?0:Math.min(Math.max(0,(seekOffset-times[i][0])*speed),Math.max(0,audio.duration-.05));
+  seekOffset=null;
+  el('line').textContent=audio.text;report('cue_start',i);
+  if(state===1||state===0)audio.play().catch(()=>{if(active?.audio===audio)setWanted(false)});
+}
+function openingVoiceReady(){
+  if(!times.length)return false;
+  if(nextCue===null)nextCue=nextAt(origin);
+  if(info.complete===false&&origin>=times[times.length-1][1]){nextCue=null;return false}
+  if(nextCue>=times.length||times[nextCue][0]>origin+1)return true;
+  prepare(nextCue);return clips.has(nextCue);
+}
+function release(t){
+  phase='running';previous=t;el('stage').classList.remove('preparing');
+  report('released');setMovie(true);return true;
+}
+function startWhenReady(t,state){
+  el('stage').classList.add('preparing');
+  if(phase==='new')phase='buffering';
+  if(phase==='buffering'){
+    if(state!==1){setMovie(true);message('正在准备视频和首句中文…');return false}
+    // Keep a playing opening frame when both tracks are ready. Park only if one is late.
+    if(Math.abs(t-origin)<=.12&&openingVoiceReady())return release(t);
+    phase='parking';setMovie(false);return false;
+  }
+  if(phase==='parking'){
+    if(state!==2){
+      if(state===1&&Math.abs(t-origin)<=.12&&openingVoiceReady())return release(t);
+      setMovie(false);return false;
+    }
+    phase='parked';
+    if(Math.abs(t-origin)>.12){player.seekTo(origin,true);return false}
+  }
+  if(phase==='parked'){
+    if(state===1){
+      if(Math.abs(t-origin)<=.12&&openingVoiceReady())return release(t);
+      setMovie(false);return false;
+    }
+    if(Math.abs(t-origin)>.45||state===3)return false;
+    if(!openingVoiceReady()){message(info.message);return false}
+    return release(t);
+  }
+  return false;
+}
+function tick(){
+  if(!assigned||!ready||ended)return;
+  if(standby&&player.getVideoData()?.video_id!==info.video)return;
+  if(wanted&&phase!=='running'&&!loading&&performance.now()-lastOpeningPoll>=70){
+    lastOpeningPoll=performance.now();update();
+  }
+  if(failure){if(wanted){wanted=false;setMovie(false);active?.audio.pause()}el('toggle').disabled=true;message(failure);return}
+  const t=pos(), state=player.getPlayerState(), d=duration();
+  const now=performance.now(), elapsed=previousTickAt===null?0:(now-previousTickAt)/1000;
+  previousTickAt=now;
+  if(!scrubbing&&d){el('seek').max=d;el('seek').value=t;el('clock').textContent=timeLabel(t)+' / '+timeLabel(d)}
+  if(seekingTo){
+    if(Math.abs(t-seekingTo.target)>.8 && performance.now()<seekingTo.until)return;
+    seekingTo=null;previous=t;
+  }
+  // Browser timers may sleep between ticks. Only an unaccounted clock jump is a seek.
+  const advance=t-previous;
+  if(phase==='running'&&(advance < -1.35||advance>elapsed+1.35)){resetAudio();seekOffset=t;current=null;post('cursor',{position:t}).catch(()=>{})}
+  previous=t;
+  if(!wanted)return;
+  if(phase!=='running'&&!startWhenReady(t,state))return;
+  if(!times.length)return;
+  if(info.complete===false&&seekOffset!==null&&seekOffset>=times[times.length-1][1]){
+    nextCue=null;return;
+  }
+  if(nextCue===null)nextCue=nextAt(seekOffset??t);
+  if(active){
+    const {i,audio}=active;
+    if(audio.ended){
+      report('cue_end',i);lastDone=i;nextCue=i+1;active=null;el('line').textContent='';
+    }else{
+      audio.checkEnd();
+      if(state!==0)setMovie(true);
+      const shouldSpeak=state===1||state===0;
+      if(shouldSpeak&&audio.paused)audio.play().catch(()=>{if(active?.audio===audio)setWanted(false)});
+      if(!shouldSpeak&&!audio.paused)audio.pause();
+      message('正在播放中文');return;
+    }
+  }
+  if(nextCue>=times.length){
+    if(state===0&&info.complete!==false){setWanted(false);message('已播放完毕');report('finished')}
+    else setMovie(true);
+    return;
+  }
+  if(state!==0)setMovie(true);
+  const i=nextCue;
+  if(state!==0&&t+.015<times[i][0]){message('正在播放');return}
+  if(current!==i){current=i;post('cursor',{position:t,next:i}).catch(()=>{})}
+  prepare(i);
+  const audio=clips.get(i);
+  if(!audio){message(info.message);return}
+  begin(i,audio,state);
+}
+async function update(){
+  if(!assigned||ended||loading)return;loading=true;
+  try{
+    const revision=generation;
+    if(!info)info=await (await fetch(apiBase+'/state')).json();
+    const wasComplete=info.complete;
+    const response=await post('cursor',{position:seekingTo?.target??(phase==='running'?pos():ready?origin:info.start),
+      next:nextCue,knownCount:times.length,knownComplete:wasComplete});
+    let s=await response.json();
+    if(typeof s.count!=='number')s=await (await fetch(apiBase+'/state')).json();
+    if(ended||revision!==generation)return;info=s;
+    if(s.error){failure=s.error;message(failure);tick();return}
+    if(s.title)el('title').textContent=s.title;
+    if(s.times)times=s.times;
+    else if(s.count!==times.length||s.complete!==wasComplete)times=await (await fetch(apiBase+'/units')).json();
+    targets={...s.ready,...(s.streams??(s.opening?{[s.opening.index]:s.opening}:{}))};
+    const at=seekingTo?.target??(nextCue!==null&&times[nextCue]?Math.min(pos(),times[nextCue][0]):pos());
+    for(const key of Object.keys(targets)){const i=Number(key);if(times[i]?.[0]<=at+30)prepare(i)}
+    for(const [i,a] of clips){
+      if(i!==active?.i && times[i] && (times[i][1]<at-5 || times[i][0]>at+35)){
+        clips.delete(i);
+      }
+    }
+    if(!wanted&&!pausedByUser&&!failure)message(ready?'点「播放中文」开始 · '+s.message:s.message);
+    tick();
+  }catch(e){if(!ended)message('本机播放器连接中断，请重新打开入口。')}
+  finally{loading=false}
+}
+function mountMovie(video,start=0,autoplay=false){
+  const previousPlayer=player;
+  player=null;ready=false;blankPlayer=!video;
+  const frame=document.createElement('iframe');
+  const src=new URL('https://www.youtube.com/embed/'+(video||''));
+  src.search=new URLSearchParams({enablejsapi:1,origin:location.origin,playsinline:1,
+    controls:0,disablekb:1,mute:1,autoplay:autoplay?1:0,start:Math.floor(start)});
+  frame.title='YouTube 视频';frame.allow='autoplay; fullscreen';frame.src=src.href;
+  movieFrame=frame;
+  previousPlayer?.destroy?.();
+  el('stage').replaceChildren(frame);
+  if(apiLoaded)attachMovie();
+}
+function attachMovie(){
+  if(!movieFrame||player)return;
+  const frame=movieFrame;
+  try{
+    player=new YT.Player(frame,{events:{onReady(){if(frame!==movieFrame||ended)return;
+        clearTimeout(handoffTimer);ready=true;player.mute();
+        if(!assigned){post('prepare-reader',{}).catch(()=>{});return}
+        const needsSelection=blankPlayer;
+        if(needsSelection){
+          blankPlayer=false;
+          const selection={videoId:info.video,startSeconds:info.start};
+          if(pausedByUser)player.cueVideoById(selection);else player.loadVideoById(selection);
+        }
+        origin=info.start;seekOffset=origin;
+        if(!needsSelection&&duration()>0&&info.start>0&&Math.abs(pos()-info.start)>.8)doSeek(info.start);el('toggle').disabled=!!failure;update();
+        if(info.selected&&!failure&&!pausedByUser)setWanted(true)},
+      onError(e){if(frame!==movieFrame||ended)return;if(!assigned){ready=false;primedSelection=null;return}
+        if(blankPlayer){clearTimeout(handoffTimer);mountMovie(info.video,info.start,wanted);return}
+        failure='YouTube 无法在此页播放（'+e.data+'）。可点右上角打开原视频。';resetAudio();message(failure);el('toggle').disabled=true;report('youtube_error_'+e.data)},
+      onStateChange(e){
+        if(frame!==movieFrame||!assigned||ended||!ready)return;
+        if(standby&&player.getVideoData()?.video_id!==info.video)return;
+        if(wanted&&phase!=='running'){tick();return}
+        if(e.data===0){tick();return}
+        if(e.data===1&&pausedByUser){setMovie(false);return}
+        if(e.data===1&&!wanted && performance.now()>switchingUntil)setWanted(true);
+        // YouTube issues asynchronous pause events when a seek or a buffer hold
+        // settles. Only the local control cancels the viewer's playback intent.
+      }}});
+  }catch(e){message('视频播放器加载失败，请重新打开入口。')}
+}
+window.onYouTubeIframeAPIReady=()=>{apiLoaded=true;attachMovie()};
+let primedSelection=null;
+window.primePreparedMovie=({video,start})=>{
+  if(!standby||assigned||!movieFrame||!/^[\w-]{11}$/.test(video)||!Number.isSafeInteger(start)||start<0)return false;
+  primedSelection={video,start};
+  if(ready){blankPlayer=false;player.mute();player.loadVideoById({videoId:video,startSeconds:start})}
+  else mountMovie(video,start,true);
+  return true;
+};
+window.takePreparedPlayer=({watch,video,start,job})=>{
+  if(!standby||assigned||!movieFrame||!/^http:\/\/127\.0\.0\.1:\d+$/.test(watch)||!/^[\w-]{11}$/.test(video))return false;
+  apiBase=watch;origin=start;seekOffset=start;info={video,start,selected:true,message:'正在读取英文字幕…'};
+  history.replaceState(null,'','#'+job);
+  el('original').href='https://www.youtube.com/watch?v='+video;el('toggle').disabled=false;
+  el('stage').classList.add('preparing');
+  assigned=true;
+  const alreadyLoading=primedSelection?.video===video&&primedSelection.start===start;
+  if(!alreadyLoading&&primedSelection){mountMovie(video,start,true)}
+  else if(!alreadyLoading&&ready){blankPlayer=false;player.mute();player.loadVideoById({videoId:video,startSeconds:start})}
+  else if(!alreadyLoading){
+    // Give the in-flight generic embed a chance to finish. A stalled embed
+    // must not prevent a selected video from opening on a slow connection.
+    handoffTimer=setTimeout(()=>{if(!ready&&!ended)mountMovie(video,start,wanted)},2200);
+  }
+  setWanted(true);update();return true;
+};
+if(standby)mountMovie(null);
+else fetch('/state').then(r=>r.json()).then(s=>{
+  info=s;el('original').href='https://www.youtube.com/watch?v='+s.video;
+  const embedded=el('movie');
+  if(embedded?.tagName==='IFRAME'){
+    movieFrame=embedded;
+    if(apiLoaded)attachMovie();
+  }else mountMovie(s.video,s.start,s.selected);
+}).catch(()=>message('本机播放器连接中断，请重新打开入口。'));
+window.addEventListener('pagehide',()=>{if(assigned)navigator.sendBeacon(apiBase+'/leave',JSON.stringify({seq:performance.timeOrigin+performance.now()}))});
+setInterval(update,350);timer=setInterval(tick,25);
+setTimeout(()=>{if(!ready&&!failure&&!ended)message('YouTube 播放器尚未就绪，请检查视频网络连接。')},20000);
+</script><script src="https://www.youtube.com/iframe_api"></script></html>

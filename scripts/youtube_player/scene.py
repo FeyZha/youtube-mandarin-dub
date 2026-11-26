@@ -86,7 +86,7 @@ class Separator:
         self.lock=threading.Lock()
         with (root/'scene.log').open('wb') as log:
             self.process=subprocess.Popen(['wsl','-d','Ubuntu-AI','--exec','/srv/ai/venvs/speech-preprocess/bin/python',
-                '-u',linux(WORKER),linux(root/'scene-ready.json')],stdin=subprocess.PIPE,stdout=log,stderr=log,
+                '-u',WORKER,linux(root/'scene-ready.json')],stdin=subprocess.PIPE,stdout=log,stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW)
 
     def separate(self,request,marker,stop):
@@ -166,6 +166,10 @@ def scene_folder(scenes,video,keep_vocals):
 
 
 class Scene:
+    page_source_end = 17.25
+    page_decode_seconds = 32
+    last_page_block = 2
+
     def __init__(self, session, separator, early_lookup=None):
         self.early_lookup=early_lookup
         self.session = session
@@ -306,7 +310,7 @@ class Scene:
                 packet=path.read_bytes()
                 self.checked_page=len(packet)
                 decoded=subprocess.run(['ffmpeg','-v','error','-nostdin','-protocol_whitelist','pipe',
-                    '-f','matroska','-i','pipe:0','-map','0:a:0','-t','32','-ac','2','-ar','44100',
+                    '-f','matroska','-i','pipe:0','-map','0:a:0','-t',str(self.page_decode_seconds),'-ac','2','-ar','44100',
                     '-f','s16le','pipe:1'],input=packet,capture_output=True,timeout=4,
                     creationflags=subprocess.CREATE_NO_WINDOW)
                 if decoded.returncode==0:self.page_audio=decoded.stdout
@@ -325,7 +329,7 @@ class Scene:
             self.source_pool=ThreadPoolExecutor(max_workers=1)
             self.remote_start=self.source_pool.submit(self.open_first_window,left,right)
         while not self.session.stop.is_set():
-            if right<=17.25 and self.page_window(left,min(right,self.duration),temp):
+            if right<=self.page_source_end and self.page_window(left,min(right,self.duration),temp):
                 with self.session.lock:
                     self.session.events.append(dict(event='page_source_window',index=index,epoch=time.time()))
                 return
@@ -335,13 +339,16 @@ class Scene:
         if self.remote_start is not None:
             pending,self.remote_start=self.remote_start,None
             pending.result()
-        if right>17.25:self.page_audio=None
+        if right>self.page_source_end:self.page_audio=None
         if self.stream is None:
             if attempt==0:self.open_first_window(left,right)
             else:
                 self.stream=self.resolve()
                 self.duration=float(self.stream['duration'])
         if left<self.duration:self.decode_window(left,min(right,self.duration),temp)
+
+    def opening_units(self):
+        return self.session.units
 
     def separate(self,index):
         folder=self.folder
@@ -358,7 +365,7 @@ class Scene:
                     # Translation and metadata can arrive while the first PCM is in flight.
                     self.source_window(0,0,3.5,temp,attempt)
                     have=3.5
-                    self.layout.fix_opening(self.session.units)
+                    self.layout.fix_opening(self.opening_units())
                     plan=False
                 end=self.layout.start(index+1)
                 right=end+(.5 if not index and self.layout.adaptive else 1)
@@ -385,6 +392,8 @@ class Scene:
         try:
             while not self.session.stop.is_set():
                 position=self.position
+                if position>0 and self.layout.cue_blocks and not self.layout.plan.exists():
+                    self.layout.fix_opening(self.session.units)
                 first=self.layout.index(position)
                 ahead=self.layout.index(position+3*BLOCK)
                 units=self.session.units

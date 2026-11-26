@@ -1,6 +1,7 @@
 """Browser-owned lifetime for the local warm switch. Stdout carries framed JSON only."""
 import json
 import os
+import re
 from pathlib import Path
 from queue import Empty, Queue
 import struct
@@ -63,7 +64,7 @@ def companion():
         raise RuntimeError('请先退出旧版本的本机配音程序，再打开插件。')
 
 
-def receive(queue):
+def read_message():
     def take(size):
         data=bytearray()
         while len(data)<size:
@@ -71,14 +72,18 @@ def receive(queue):
             if not chunk:break
             data.extend(chunk)
         return bytes(data)
+    head=take(4)
+    if len(head)!=4:return None
+    size=struct.unpack('<I',head)[0]
+    if not 0<size<=1024:return None
+    return json.loads(take(size))
+
+
+def receive(queue):
     try:
         while True:
-            head=take(4)
-            if len(head)!=4:break
-            size=struct.unpack('<I',head)[0]
-            if not 0<size<=1024:break
-            data=json.loads(take(size))
-            if data.get('action')=='off':break
+            data=read_message()
+            if data is None or data.get('action')=='off':break
     finally:
         queue.put('off')
 
@@ -89,18 +94,26 @@ def send(state):
     sys.stdout.buffer.flush()
 
 
-def control():
+def control(*, resume_owner=False):
     import msvcrt
     for fd in (0,1):msvcrt.setmode(fd,os.O_BINARY)
-    owner={'owner':uuid4().hex}
+    if resume_owner:
+        first=read_message()
+        if not first or first.get('action')!='on' or not re.fullmatch(r'[0-9a-f]{32}',str(first.get('owner',''))):
+            raise ValueError('本次配音连接无效，请重新开启。')
+        owner={'owner':first['owner']}
+    else:
+        owner={'owner':uuid4().hex}
     messages=Queue()
     Thread(target=receive,args=(messages,),daemon=True).start()
     acquired=False
+    handoff=False
     try:
         companion()
         state=request('/warm/on',owner)
         acquired=True
         previous=None
+        missed=0
         while True:
             if state!=previous:
                 send({**state,**owner})
@@ -108,12 +121,19 @@ def control():
             if state['phase'] in ('error','off') or (state['phase']=='stopping' and state.get('error')):
                 raise RuntimeError(state.get('error') or '本机预热已经停止。')
             try:
-                messages.get(timeout=1. if state['phase']=='warming' else 4.)
+                messages.get(timeout=.4 if missed else 1. if state['phase']=='warming' else 4.)
                 break
             except Empty:
-                state=request('/warm/pulse',owner)
+                try:
+                    state=request('/warm/pulse',owner)
+                    missed=0
+                except (OSError, URLError):
+                    missed+=1
+                    if not resume_owner or missed>=3:
+                        handoff=resume_owner
+                        raise
     finally:
-        if acquired:
+        if acquired and not handoff:
             state=request('/warm/off',owner)
             while state['phase']=='stopping':
                 time.sleep(.2)

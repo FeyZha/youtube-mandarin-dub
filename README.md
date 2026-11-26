@@ -1,44 +1,20 @@
-# YouTube 本机中文配音
+# YouTube 本机中文配音 · 8GB 轻量版
 
-在 Ego Lite 打开带英文字幕的 YouTube 录播视频，点开扩展，就能用普通话听原视频。翻译和配音在自己的电脑上完成。切换视频可以复用已经加载的模型，关闭配音总开关会释放模型。
+在 Ego Lite 中打开有英文字幕的 YouTube 录播视频，用普通话听原片。轻量版 0.3.17.15 在 CPU 上用 Hy-MT2-1.8B 翻译，在 NVIDIA 显卡上用 VoxCPM2 以 BF16、10 步生成中文人声。优先参考原片说话人的声线，保留分离出的环境音。已准备好的视频可以复用本机缓存。
 
-**v0.3.17** 是已在 Windows + WSL2 上跑通的高显存版本。短句对话会跟随原片接话，长句按语意分段，每段翻译时仍参考整句话。能取得清晰人声时，配音参考原片说话人的声音和重音，并保留分离出的环境声。
+[下载 Windows 轻量版](https://github.com/FeyZha/youtube-mandarin-dub/releases/download/lite-v0.3.17.15/youtube-mandarin-dub-lite-0.3.17.15.zip) · [安装说明](docs/INSTALL.md) · [查看高显存完整版](https://github.com/FeyZha/youtube-mandarin-dub/tree/main)
 
-## 运行条件
+### 安装和使用
 
-| 项目 | 已验证的配置 |
-| --- | --- |
-| 播放端 | Windows、Ego Lite、可用的默认音频输出、Windows 版 FFmpeg 和 Node.js |
-| 推理端 | WSL2 Ubuntu 24.04，发行版名称为 `Ubuntu-AI`，Python 3.11，支持 CUDA 的 NVIDIA 显卡 |
-| 显存 | 默认流程启动前检查至少 **25 GiB 空闲显存**。RTX 5090 上曾测得模型就绪时整卡占用约 27.4 GiB，含桌面和其他程序 |
-| 下载量 | 当前模型清单共 **33 个文件，约 25.32 GiB**。Python、CUDA 运行库和第三方 SDK 另计 |
-| 视频 | 已有英文字幕的 YouTube 录播视频，原声和字幕需要能正常访问 |
+1. 下载 ZIP，完整解压到一个固定的 Windows 文件夹。
+2. 第一次使用时按安装说明准备 Windows 播放环境和 WSL2。模型由使用者从魔搭单独下载，或复用已有的同版本模型。下载清单共 21 个文件，约 **8.98 GiB**。软件依赖和缓存另计。
+3. 双击 **打开 VoxCPM2 轻量版.cmd**，按提示在 Ego Lite 中加载 **YouTube中文配音扩展** 文件夹。
+4. 打开扩展弹窗里的「自动配音」，等待服务就绪，打开带英文字幕的视频。关闭开关或浏览器后释放模型资源。与完整版同时安装时，一次开启一个配音扩展。
 
-克隆仓库只会取得源代码和安装说明。首次安装时由使用者主动从魔搭下载模型。已经有同版本权重的机器可以直接核验并复用。**8 GB 轻量版仍处于实验阶段。**
+### 适用范围
 
-## 安装与开启配音
+8 GB 是轻量版的显存目标。开发机是 RTX 5090，在已有桌面占用的情况下，当前配置回放 Conan 访谈和 CS50 课程时，测得整卡峰值 **7.41–7.74 GiB**。尚未在实体 8 GB 显卡上验证。原声获取速度、CPU 性能和可用显存都会影响实际播放。遇到密集对白，配音有时仍需等待下一句合成。
 
-1. 按 [安装说明](docs/INSTALL.md) 准备 Windows 播放端和 WSL 推理环境。
-2. 在 WSL 中运行 `python3 setup/models.py list` 查看文件和大小。运行 `python3 setup/models.py fetch` 才会开始下载。已有模型用 `python3 setup/models.py verify` 核验。
-3. 准备本地参考音色后，在 Windows 双击仓库中的 **启动Ego视频中文配音.cmd**，按页面提示加载扩展。
-4. 打开扩展的中文配音开关，等到模型就绪，再打开一个带英文字幕的 YouTube 视频，在弹窗中开始配音。
+Windows 本地服务监听 `127.0.0.1:18388`。轻量版有独立的扩展编号、消息宿主和缓存，播放记录放在安装目录下的 `runs/dubbing-8gb-vox-player/`。ZIP 提供浏览器扩展、Windows 服务、WSL 推理脚本和安装工具。模型和参考录音在首次配置时按需取得。
 
-## 模型从哪里来
-
-| 用途 | 模型及镜像 |
-| --- | --- |
-| 把英文对白译成口语中文、对应中英文重音词 | [Qwen3.5-9B](https://modelscope.cn/models/Qwen/Qwen3.5-9B) |
-| 生成普通话语音 | [IndexTTS-2.5](https://modelscope.cn/models/IndexTeam/IndexTTS-2.5) |
-| 定位英文单词的实际起止时间 | [faster-whisper-small](https://modelscope.cn/models/Systran/faster-whisper-small) |
-| 分离人声和背景 | [HTDemucs 权重镜像](https://modelscope.cn/models/pengzhendong/uvr-demucs) |
-| 比对说话人的声音 | [FireRedTTS3 的 CAMPPlus 组件](https://modelscope.cn/models/FireRedTeam/FireRedTTS3) |
-
-下载清单还列出 IndexTTS 的声学编码器、声码器等配套文件。每项固定镜像版本、目标路径、字节数和 SHA256。软件只读取本机的权重。模型、上游 SDK 和公开示例录音各自适用上游许可。[完整文件清单](setup/models.json)
-
-## 代码与本地数据
-
-- [浏览器扩展](YouTube中文配音扩展) 负责配音开关、字幕和播放器进度。
-- [本机后台](scripts/youtube_player) 负责翻译、原声分离、逐词对齐、语音生成和 Windows 播放。浏览器通过 Native Messaging 启动后台，本地 HTTP 服务监听 `127.0.0.1:17863`。
-- 本机播放记录、字幕、音频和人物匹配数据放在 `runs/youtube-player/`。本地准备的音色存放在 `voice-templates/` 和 `sources/`。这些目录都在 Git 忽略清单内。
-
-项目自有代码使用 [MIT 许可证](LICENSE)。上游下载地址与复现说明见[安装文档](docs/INSTALL.md)。
+项目自有代码使用 [MIT 许可证](LICENSE)。模型和参考声音适用各自的上游条款。[固定版本的模型下载清单](setup/models.json)
